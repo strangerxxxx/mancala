@@ -1,42 +1,84 @@
-var boardhistory = [[3, 3, 3, 0, 3, 3, 3, 0, true]];
-function getFirst() {
-  return document.getElementById("hand").textContent == "先手番";
-}
+const FIRST_PITS = [0, 1, 2];
+const SECOND_PITS = [4, 5, 6];
+const PIT_COUNT = 8;
+const LABEL = ["A", "B", "C", "", "D", "E", "F"];
+const HASH_RATE = 256;
+const MAX_SCORE = 30000;
+
+let boardHistory = [[3, 3, 3, 0, 3, 3, 3, 0, true]];
+let isFirstTurn = true;
+
 function setTurn(str) {
   document.getElementById("hand").textContent = str;
 }
+
+function getFirst() {
+  return isFirstTurn;
+}
+
 function setFirst(isFirst = true) {
+  isFirstTurn = isFirst;
   setTurn(isFirst ? "先手番" : "後手番");
 }
+
 function setScore(remain, firstWin = true) {
   document.getElementById("score").textContent =
     remain + "手で" + (firstWin ? "先手" : "後手") + "勝利";
 }
+
 function setRecommend(txt) {
   document.getElementById("recommend").textContent = "推奨手 " + txt;
 }
+
 function setDisabled(index, isDisable = true) {
   document.getElementById("button-" + index).disabled = isDisable;
 }
+
 function getNumber(index) {
   return Number(document.getElementById("box-" + index).textContent);
 }
+
 function setNumber(index, num) {
   document.getElementById("box-" + index).textContent = num;
 }
-function recordHistory() {
-  boardhistory.push([]);
-  for (let i = 0; i < 8; i++) {
-    boardhistory[boardhistory.length - 1].push(getNumber(i, boardhistory[i]));
+
+function updateButtons(isFirst) {
+  for (const i of FIRST_PITS) {
+    setDisabled(i, !isFirst || getNumber(i) === 0);
   }
-  boardhistory[boardhistory.length - 1].push(getFirst());
-  document.getElementById("button-reverse").disabled = false;
+  for (const i of SECOND_PITS) {
+    setDisabled(i, isFirst || getNumber(i) === 0);
+  }
 }
+
+function allDisabled() {
+  for (const i of FIRST_PITS) {
+    setDisabled(i, true);
+  }
+  for (const i of SECOND_PITS) {
+    setDisabled(i, true);
+  }
+}
+
+function setReverseDisabled(disabled) {
+  document.getElementById("button-reverse").disabled = disabled;
+}
+
+function recordHistory() {
+  const snapshot = [];
+  for (let i = 0; i < PIT_COUNT; i++) {
+    snapshot.push(getNumber(i));
+  }
+  snapshot.push(getFirst());
+  boardHistory.push(snapshot);
+  setReverseDisabled(false);
+}
+
 function buttonClicked(index) {
-  var number = getNumber(index);
+  let number = getNumber(index);
   setNumber(index, 0);
   while (number > 0) {
-    index = (index + 1) % 8;
+    index = (index + 1) % PIT_COUNT;
     setNumber(index, getNumber(index) + 1);
     number--;
   }
@@ -44,7 +86,7 @@ function buttonClicked(index) {
     recordHistory();
     return;
   }
-  if (index % 4 != 3) {
+  if (index % 4 !== 3) {
     changeTurn();
   } else {
     zeroCheck();
@@ -52,152 +94,114 @@ function buttonClicked(index) {
   scoreCheck();
   recordHistory();
 }
+
 function changeTurn() {
-  const isFirst = getFirst();
-  for (let i = 0; i < 3; i++) {
-    if (getNumber(i) == 0) {
-      setDisabled(i, true);
-    } else {
-      setDisabled(i, isFirst);
-    }
-  }
-  for (let i = 4; i < 7; i++) {
-    if (getNumber(i) == 0) {
-      setDisabled(i, true);
-    } else {
-      setDisabled(i, !isFirst);
-    }
-  }
-  setFirst(!isFirst);
+  const nextIsFirst = !getFirst();
+  updateButtons(nextIsFirst);
+  setFirst(nextIsFirst);
 }
+
 function zeroCheck() {
-  const isFirst = getFirst();
-  for (let i = 0; i < 3; i++) {
-    if (!isFirst || getNumber(i) == 0) {
-      setDisabled(i, true);
-    } else {
-      setDisabled(i, false);
-    }
-  }
-  for (let i = 4; i < 7; i++) {
-    if (isFirst || getNumber(i) == 0) {
-      setDisabled(i, true);
-    } else {
-      setDisabled(i, false);
-    }
-  }
+  updateButtons(getFirst());
 }
+
+function isSideEmpty(pits) {
+  return pits.every((i) => getNumber(i) === 0);
+}
+
+function declareWin(firstWin) {
+  setTurn(firstWin ? "先手勝利" : "後手勝利");
+  setScore(0, firstWin);
+  setRecommend("-");
+  allDisabled();
+}
+
 function winCheck() {
-  var won = true;
-  for (let i = 0; i < 3; i++) {
-    boxNumber = getNumber(i);
-    if (boxNumber != 0) {
-      won = false;
-      break;
-    }
-  }
-  if (won) {
-    setTurn("先手勝利");
-    setScore(0, true);
-    setRecommend("-");
-    allDisabled();
+  if (isSideEmpty(FIRST_PITS)) {
+    declareWin(true);
     return true;
   }
-  won = true;
-  for (let i = 4; i < 7; i++) {
-    boxNumber = getNumber(i);
-    if (boxNumber != 0) {
-      won = false;
-      break;
-    }
-  }
-  if (won) {
-    setTurn("後手勝利");
-    setScore(0, false);
-    setRecommend("-");
-    allDisabled();
+  if (isSideEmpty(SECOND_PITS)) {
+    declareWin(false);
     return true;
   }
   return false;
 }
+
 function getHash() {
-  var hash = 0;
-  var mul = 1;
-  const rate = 256;
-  for (let i = 0; i < 3; i++) {
+  let hash = 0;
+  let mul = 1;
+  for (const i of FIRST_PITS) {
     hash += getNumber(i) * mul;
-    mul *= rate;
+    mul *= HASH_RATE;
   }
-  for (let i = 4; i < 7; i++) {
+  for (const i of SECOND_PITS) {
     hash += getNumber(i) * mul;
-    mul *= rate;
+    mul *= HASH_RATE;
   }
-  const isFirst = getFirst();
-  if (isFirst) {
+  if (getFirst()) {
     hash += mul;
   }
   return hash;
 }
+
 function scoreCheck() {
-  const hash = getHash();
-  const arr = ["A", "B", "C", "", "D", "E", "F"];
-  const score = Number(boardhash[hash][0]);
-  setScore(30000 - Math.abs(score), score > 0);
-  const recommend =
-    Number(boardhash[hash][1]) >= 0 ? arr[boardhash[hash][1]] : "-";
+  const entry = typeof boardhash !== "undefined" ? boardhash[getHash()] : undefined;
+  if (!entry) {
+    document.getElementById("score").textContent = "評価データなし";
+    setRecommend("-");
+    return;
+  }
+  const score = Number(entry[0]);
+  setScore(MAX_SCORE - Math.abs(score), score > 0);
+  const recommend = Number(entry[1]) >= 0 ? LABEL[entry[1]] : "-";
   setRecommend(recommend);
 }
-function allDisabled() {
-  for (let i = 0; i < 3; i++) {
-    setDisabled(i, true);
-  }
-  for (let i = 4; i < 7; i++) {
-    setDisabled(i, true);
-  }
-}
+
 function reset() {
   const pieces = Number(document.getElementById("init-pieces").value);
-  for (let i = 0; i < 3; i++) {
-    setDisabled(i, false);
+  for (const i of FIRST_PITS) {
     setNumber(i, pieces);
   }
-  for (let i = 4; i < 7; i++) {
-    setDisabled(i, true);
+  for (const i of SECOND_PITS) {
     setNumber(i, pieces);
   }
   setNumber(3, 0);
   setNumber(7, 0);
   setFirst(true);
+  updateButtons(true);
   scoreCheck();
-  boardhistory = [[pieces, pieces, pieces, 0, pieces, pieces, pieces, 0, true]];
-  document.getElementById("button-reverse").disabled = true;
+  boardHistory = [
+    [pieces, pieces, pieces, 0, pieces, pieces, pieces, 0, true],
+  ];
+  setReverseDisabled(true);
 }
+
 function reverse() {
-  boardhistory.pop();
-  const arr = boardhistory[boardhistory.length - 1];
-  for (let i = 0; i < 8; i++) {
+  boardHistory.pop();
+  const arr = boardHistory[boardHistory.length - 1];
+  for (let i = 0; i < PIT_COUNT; i++) {
     setNumber(i, arr[i]);
   }
   setFirst(arr[8]);
   zeroCheck();
   scoreCheck();
-  if (boardhistory.length == 1) {
-    document.getElementById("button-reverse").disabled = true;
+  if (boardHistory.length === 1) {
+    setReverseDisabled(true);
   }
 }
+
 function changeScoreDisplay() {
-  if (document.getElementById("hidden-score-check").checked) {
-    document.getElementById("score").style.display = "none";
-    document.getElementById("recommend").style.display = "none";
-  } else {
-    document.getElementById("score").style.display = "block";
-    document.getElementById("recommend").style.display = "block";
-  }
+  const hidden = document.getElementById("hidden-score-check").checked;
+  const display = hidden ? "none" : "block";
+  document.getElementById("score").style.display = display;
+  document.getElementById("recommend").style.display = display;
 }
+
 window.addEventListener("load", function () {
-  let hiddencheckbox = document.getElementById("hidden-score-check");
   changeScoreDisplay();
-  hiddencheckbox.addEventListener("change", () => {
-    changeScoreDisplay();
-  });
+  scoreCheck();
+  document
+    .getElementById("hidden-score-check")
+    .addEventListener("change", changeScoreDisplay);
 });
