@@ -6,41 +6,70 @@ import sys
 
 src = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else "pack.bin")
 dst = pathlib.Path(sys.argv[2] if len(sys.argv) > 2 else "data.js")
-max_pieces = int(sys.argv[3]) if len(sys.argv) > 3 else 14
 data = src.read_bytes()
-magic, count, delta_len = struct.unpack_from("<III", data, 0)
-if magic != 0x4D414E43:
+magic, table_count = struct.unpack_from("<II", data, 0)
+if magic != 0x324E414D:
     raise SystemExit("bad magic")
-deltas = data[12 : 12 + delta_len]
-hands = data[12 + delta_len :]
+
 BLOCK = 64
-blocks = (count + BLOCK - 1) // BLOCK
-ck_key = [0] * blocks
-ck_off = [0] * blocks
-key = 0
-pos = 0
-index = 0
-while index < count:
-    if index % BLOCK == 0:
-        ck_key[index // BLOCK] = key
-        ck_off[index // BLOCK] = pos
-    delta = 0
-    shift = 0
-    while True:
-        byte = deltas[pos]
-        pos += 1
-        delta += (byte & 127) << shift
-        shift += 7
-        if byte < 128:
-            break
-    key += delta
-    index += 1
+offset = 8
+tables = []
+for _ in range(table_count):
+    pits, max_n, count, hand_bits, delta_len = struct.unpack_from("<IIIII", data, offset)
+    offset += 20
+    deltas = data[offset : offset + delta_len]
+    offset += delta_len
+    hand_bytes = (count * hand_bits + 7) // 8
+    hands = data[offset : offset + hand_bytes]
+    offset += hand_bytes
+    blocks = (count + BLOCK - 1) // BLOCK
+    ck_key = [0] * blocks
+    ck_off = [0] * blocks
+    key = 0
+    pos = 0
+    index = 0
+    prev = -1
+    while index < count:
+        if index % BLOCK == 0:
+            ck_key[index // BLOCK] = key
+            ck_off[index // BLOCK] = pos
+        delta = 0
+        shift = 0
+        while True:
+            byte = deltas[pos]
+            pos += 1
+            delta += (byte & 127) << shift
+            shift += 7
+            if byte < 128:
+                break
+        key += delta
+        if key <= prev:
+            raise SystemExit(f"pits={pits} key did not increase")
+        prev = key
+        index += 1
+    if pos != len(deltas):
+        raise SystemExit(f"pits={pits} unused delta bytes")
+    tables.append(
+        {
+            "pits": pits,
+            "max_n": max_n,
+            "count": count,
+            "hand_bits": hand_bits,
+            "deltas": deltas,
+            "hands": hands,
+            "ck_key": ck_key,
+            "ck_off": ck_off,
+        }
+    )
+if offset != len(data):
+    raise SystemExit("trailing bytes")
 
 
-def get_key(i):
+def get_key(table, i):
     block = i // BLOCK
-    got = ck_key[block]
-    cursor = ck_off[block]
+    got = table["ck_key"][block]
+    cursor = table["ck_off"][block]
+    deltas = table["deltas"]
     for _ in range(i - block * BLOCK + 1):
         delta = 0
         shift = 0
@@ -55,22 +84,29 @@ def get_key(i):
     return got
 
 
-def hand_at(i):
-    return (hands[i >> 2] >> ((i & 3) * 2)) & 3
+def hand_at(table, i):
+    bits = table["hand_bits"]
+    bit = i * bits
+    byte = bit >> 3
+    shift = bit & 7
+    raw = table["hands"][byte] >> shift
+    if shift + bits > 8:
+        raw |= table["hands"][byte + 1] << (8 - shift)
+    return raw & ((1 << bits) - 1)
 
 
-def find_hand(pits):
+def find_hand(table, pits):
     target = 0
     mul = 1
     for value in pits:
         target += value * mul
         mul *= 256
-    lo, hi = 0, count - 1
+    lo, hi = 0, table["count"] - 1
     while lo <= hi:
         mid = (lo + hi) // 2
-        got = get_key(mid)
+        got = get_key(table, mid)
         if got == target:
-            return hand_at(mid)
+            return hand_at(table, mid)
         if got < target:
             lo = mid + 1
         else:
@@ -78,37 +114,49 @@ def find_hand(pits):
     return -1
 
 
-def sow(board, index):
+def cell_count(pits):
+    return pits * 2 + 2
+
+
+def sow(board, index, pits):
     remain = board[index]
     board[index] = 0
+    cells = cell_count(pits)
     while remain:
-        index = (index + 1) % 8
+        index = (index + 1) % cells
         board[index] += 1
         remain -= 1
-    return (index % 4) != 3
+    return (index % (pits + 1)) != pits
 
 
-def evaluate(board, is_first):
+def side_empty(board, pits, side):
+    base = 0 if side == 0 else pits + 1
+    return all(board[base + i] == 0 for i in range(pits))
+
+
+def evaluate(table, board, is_first):
+    pits = table["pits"]
     board = board[:]
     steps = 0
     recommend = -1
     for _ in range(100000):
-        first_empty = board[0] == 0 and board[1] == 0 and board[2] == 0
-        second_empty = board[4] == 0 and board[5] == 0 and board[6] == 0
+        first_empty = side_empty(board, pits, 0)
+        second_empty = side_empty(board, pits, 1)
         if first_empty or second_empty:
             return steps, first_empty, recommend
-        pits = [board[0], board[1], board[2], board[4], board[5], board[6]]
-        if not is_first:
-            pits = [pits[3], pits[4], pits[5], pits[0], pits[1], pits[2]]
-        code = find_hand(pits)
-        if code < 0 or code == 3:
+        if is_first:
+            values = board[0:pits] + board[pits + 1 : pits * 2 + 1]
+        else:
+            values = board[pits + 1 : pits * 2 + 1] + board[0:pits]
+        code = find_hand(table, values)
+        if code < 0 or code == pits:
             return None
-        move = code if is_first else code + 4
+        move = code if is_first else code + pits + 1
         if recommend < 0:
             recommend = move
-        passed = sow(board, move)
-        first_empty = board[0] == 0 and board[1] == 0 and board[2] == 0
-        second_empty = board[4] == 0 and board[5] == 0 and board[6] == 0
+        passed = sow(board, move, pits)
+        first_empty = side_empty(board, pits, 0)
+        second_empty = side_empty(board, pits, 1)
         if passed or first_empty or second_empty:
             steps += 1
         if first_empty or second_empty:
@@ -118,7 +166,15 @@ def evaluate(board, is_first):
     return None
 
 
-expected = {
+def opening(pits, stones):
+    board = [0] * cell_count(pits)
+    for i in range(pits):
+        board[i] = stones
+        board[pits + 1 + i] = stones
+    return board
+
+
+expected_p3 = {
     1: (3, True, 0),
     2: (21, True, 0),
     3: (19, True, 0),
@@ -134,32 +190,29 @@ expected = {
     13: (47, True, 2),
     14: (55, True, 2),
 }
-for stones, want in expected.items():
-    got = evaluate([stones, stones, stones, 0, stones, stones, stones, 0], True)
-    if got != want:
-        raise SystemExit(f"n={stones} got {got} want {want}")
-    board = [stones, stones, stones, 0, stones, stones, stones, 0]
-    is_first = True
-    moves = [0, 1, 2] if is_first else [4, 5, 6]
-    alt = [m for m in moves if m != want[2] and board[m]]
-    if alt:
-        passed = sow(board, alt[-1])
-        ended = (board[0] == board[1] == board[2] == 0) or (
-            board[4] == board[5] == board[6] == 0
-        )
-        if not ended:
-            if passed:
-                is_first = not is_first
-            if evaluate(board, is_first) is None:
-                raise SystemExit(f"missing line n={stones}")
 
+by_pits = {table["pits"]: table for table in tables}
+for pits, table in by_pits.items():
+    for stones in range(1, table["max_n"] + 1):
+        got = evaluate(table, opening(pits, stones), True)
+        if got is None:
+            raise SystemExit(f"missing p={pits} n={stones}")
+        if pits == 3 and stones in expected_p3 and got != expected_p3[stones]:
+            raise SystemExit(f"p=3 n={stones} got {got} want {expected_p3[stones]}")
+        print(f"p={pits} n={stones} moves={got[0]} first={int(got[1])} hand={got[2]}")
+
+if offset != len(data):
+    raise SystemExit("length mismatch")
+
+max_pieces = {table["pits"]: table["max_n"] for table in tables}
+pieces_literal = ", ".join(f"{pits}: {max_n}" for pits, max_n in sorted(max_pieces.items()))
 gz = gzip.compress(data, mtime=0, compresslevel=9)
 b64 = base64.b64encode(gz).decode("ascii")
 lines = [b64[i : i + 120] for i in range(0, len(b64), 120)]
 text = (
     "var mancalaPack = {\n"
-    f"  maxPieces: {max_pieces},\n"
+    f"  maxPieces: {{{pieces_literal}}},\n"
     "  b64: `\n" + "\n".join(lines) + "\n`\n};\n"
 )
 dst.write_text(text, encoding="ascii", newline="\n")
-print(f"records={count} gzip={len(gz)} js={dst.stat().st_size}")
+print(f"tables={table_count} gzip={len(gz)} js={dst.stat().st_size}")

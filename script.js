@@ -1,4 +1,9 @@
-var boardhistory = [[3, 3, 3, 0, 3, 3, 3, 0, true]];
+let pitCount = 3;
+let boardhistory = [];
+let tables = {};
+let table = null;
+const HAND_BLOCK = 64;
+
 function getFirst() {
   return document.getElementById("hand").textContent == "先手番";
 }
@@ -15,8 +20,20 @@ function setScore(remain, firstWin = true) {
 function setRecommend(txt) {
   document.getElementById("recommend").textContent = "推奨手 " + txt;
 }
+function cellCount() {
+  return pitCount * 2 + 2;
+}
+function stoneMax(pits) {
+  return mancalaPack.maxPieces[pits];
+}
+function labelFor(index) {
+  if (index < pitCount) return String.fromCharCode(65 + index);
+  if (index > pitCount && index <= pitCount * 2) return String.fromCharCode(64 + index);
+  return "-";
+}
 function setDisabled(index, isDisable = true) {
-  document.getElementById("button-" + index).disabled = isDisable;
+  const button = document.getElementById("button-" + index);
+  if (button) button.disabled = isDisable;
 }
 function getNumber(index) {
   return Number(document.getElementById("box-" + index).textContent);
@@ -24,19 +41,89 @@ function getNumber(index) {
 function setNumber(index, num) {
   document.getElementById("box-" + index).textContent = num;
 }
-function recordHistory() {
-  boardhistory.push([]);
-  for (let i = 0; i < 8; i++) {
-    boardhistory[boardhistory.length - 1].push(getNumber(i, boardhistory[i]));
+function sideEmptyDom(side) {
+  const base = side == 0 ? 0 : pitCount + 1;
+  for (let i = 0; i < pitCount; i++) {
+    if (getNumber(base + i) != 0) return false;
   }
-  boardhistory[boardhistory.length - 1].push(getFirst());
+  return true;
+}
+function sideEmptyBoard(board, side) {
+  const base = side == 0 ? 0 : pitCount + 1;
+  for (let i = 0; i < pitCount; i++) {
+    if (board[base + i] != 0) return false;
+  }
+  return true;
+}
+function fillStoneOptions(prefer) {
+  const max = stoneMax(pitCount);
+  const select = document.getElementById("init-pieces");
+  const current = prefer == null ? Number(select.value) : prefer;
+  select.replaceChildren();
+  for (let n = 1; n <= max; n++) {
+    const option = document.createElement("option");
+    option.value = String(n);
+    option.textContent = String(n);
+    select.appendChild(option);
+  }
+  const next = Math.min(Math.max(current || 3, 1), max);
+  select.value = String(next);
+}
+function pitNode(index, buttonFirst) {
+  const wrap = document.createElement("div");
+  wrap.className = "pit";
+  const count = document.createElement("h4");
+  count.className = "text-center mb-1";
+  count.id = "box-" + index;
+  count.textContent = "0";
+  const button = document.createElement("button");
+  button.type = "button";
+  button.id = "button-" + index;
+  button.className =
+    "btn btn-primary w-100" + (pitCount <= 3 ? " btn-lg" : pitCount >= 6 ? " btn-sm" : "");
+  button.textContent = labelFor(index);
+  button.addEventListener("click", () => buttonClicked(index));
+  if (buttonFirst) wrap.append(button, count);
+  else wrap.append(count, button);
+  return wrap;
+}
+function goalNode(index) {
+  const count = document.createElement("h4");
+  count.className = "text-center goal mb-0";
+  count.id = "box-" + index;
+  count.textContent = "0";
+  return count;
+}
+function place(node, column, row) {
+  node.style.gridColumn = String(column);
+  node.style.gridRow = String(row);
+  return node;
+}
+function buildBoard() {
+  const board = document.getElementById("board");
+  board.style.setProperty("--pits", String(pitCount));
+  const nodes = [];
+  for (let k = 0; k < pitCount; k++) {
+    nodes.push(place(pitNode(pitCount + 1 + k, true), pitCount + 1 - k, 1));
+    nodes.push(place(pitNode(k, false), k + 2, 3));
+  }
+  nodes.push(place(goalNode(pitCount * 2 + 1), 1, 2));
+  nodes.push(place(goalNode(pitCount), pitCount + 2, 2));
+  board.replaceChildren(...nodes);
+}
+function recordHistory() {
+  const row = [];
+  for (let i = 0; i < cellCount(); i++) row.push(getNumber(i));
+  row.push(getFirst());
+  boardhistory.push(row);
   document.getElementById("button-reverse").disabled = false;
 }
 function buttonClicked(index) {
-  var number = getNumber(index);
+  let number = getNumber(index);
   setNumber(index, 0);
+  const cells = cellCount();
   while (number > 0) {
-    index = (index + 1) % 8;
+    index = (index + 1) % cells;
     setNumber(index, getNumber(index) + 1);
     number--;
   }
@@ -44,74 +131,41 @@ function buttonClicked(index) {
     recordHistory();
     return;
   }
-  if (index % 4 != 3) {
-    changeTurn();
-  } else {
-    zeroCheck();
-  }
+  if (index % (pitCount + 1) != pitCount) changeTurn();
+  else zeroCheck();
   scoreCheck();
   recordHistory();
 }
 function changeTurn() {
   const isFirst = getFirst();
-  for (let i = 0; i < 3; i++) {
-    if (getNumber(i) == 0) {
-      setDisabled(i, true);
-    } else {
-      setDisabled(i, isFirst);
-    }
+  for (let i = 0; i < pitCount; i++) {
+    setDisabled(i, isFirst || getNumber(i) == 0);
   }
-  for (let i = 4; i < 7; i++) {
-    if (getNumber(i) == 0) {
-      setDisabled(i, true);
-    } else {
-      setDisabled(i, !isFirst);
-    }
+  for (let i = 0; i < pitCount; i++) {
+    const index = pitCount + 1 + i;
+    setDisabled(index, !isFirst || getNumber(index) == 0);
   }
   setFirst(!isFirst);
 }
 function zeroCheck() {
   const isFirst = getFirst();
-  for (let i = 0; i < 3; i++) {
-    if (!isFirst || getNumber(i) == 0) {
-      setDisabled(i, true);
-    } else {
-      setDisabled(i, false);
-    }
+  for (let i = 0; i < pitCount; i++) {
+    setDisabled(i, !isFirst || getNumber(i) == 0);
   }
-  for (let i = 4; i < 7; i++) {
-    if (isFirst || getNumber(i) == 0) {
-      setDisabled(i, true);
-    } else {
-      setDisabled(i, false);
-    }
+  for (let i = 0; i < pitCount; i++) {
+    const index = pitCount + 1 + i;
+    setDisabled(index, isFirst || getNumber(index) == 0);
   }
 }
 function winCheck() {
-  var won = true;
-  for (let i = 0; i < 3; i++) {
-    boxNumber = getNumber(i);
-    if (boxNumber != 0) {
-      won = false;
-      break;
-    }
-  }
-  if (won) {
+  if (sideEmptyDom(0)) {
     setTurn("先手勝利");
     setScore(0, true);
     setRecommend("-");
     allDisabled();
     return true;
   }
-  won = true;
-  for (let i = 4; i < 7; i++) {
-    boxNumber = getNumber(i);
-    if (boxNumber != 0) {
-      won = false;
-      break;
-    }
-  }
-  if (won) {
+  if (sideEmptyDom(1)) {
     setTurn("後手勝利");
     setScore(0, false);
     setRecommend("-");
@@ -120,26 +174,25 @@ function winCheck() {
   }
   return false;
 }
-let table = null;
-const HAND_BLOCK = 64;
 function sowStones(board, index) {
   let remain = board[index];
   board[index] = 0;
+  const cells = board.length;
   while (remain) {
-    index = (index + 1) % 8;
+    index = (index + 1) % cells;
     board[index]++;
     remain--;
   }
-  return index % 4 != 3;
+  return index % (pitCount + 1) != pitCount;
 }
 function readVarint(deltas, cursor) {
-  let delta = 0;
-  let mul = 1;
+  let delta = 0n;
+  let mul = 1n;
   while (true) {
-    const byte = deltas[cursor.p++];
-    delta += (byte & 127) * mul;
-    if ((byte & 128) == 0) return delta;
-    mul *= 128;
+    const byte = BigInt(deltas[cursor.p++]);
+    delta += (byte & 127n) * mul;
+    if ((byte & 128n) == 0n) return delta;
+    mul <<= 7n;
   }
 }
 function keyAt(index) {
@@ -147,25 +200,29 @@ function keyAt(index) {
   let key = table.ckKey[block];
   const cursor = { p: table.ckOff[block] };
   const steps = index - block * HAND_BLOCK;
-  for (let i = 0; i <= steps; i++) {
-    key += readVarint(table.deltas, cursor);
-  }
+  for (let i = 0; i <= steps; i++) key += readVarint(table.deltas, cursor);
   return key;
 }
 function handAt(index) {
-  return (table.hands[index >> 2] >> ((index & 3) * 2)) & 3;
+  const bits = table.handBits;
+  const bit = index * bits;
+  const byte = bit >> 3;
+  const shift = bit & 7;
+  let value = table.hands[byte] >> shift;
+  if (shift + bits > 8) value |= table.hands[byte + 1] << (8 - shift);
+  return value & ((1 << bits) - 1);
 }
 function findHand(pits) {
-  let target = 0;
-  let mul = 1;
-  for (let i = 0; i < 6; i++) {
-    target += pits[i] * mul;
-    mul *= 256;
+  let target = 0n;
+  let mul = 1n;
+  for (let i = 0; i < pits.length; i++) {
+    target += BigInt(pits[i]) * mul;
+    mul <<= 8n;
   }
   let lo = 0;
   let hi = table.count - 1;
   while (lo <= hi) {
-    const mid = Math.floor((lo + hi) / 2);
+    const mid = (lo + hi) >> 1;
     const got = keyAt(mid);
     if (got == target) return handAt(mid);
     if (got < target) lo = mid + 1;
@@ -175,30 +232,30 @@ function findHand(pits) {
 }
 function evaluate() {
   const board = [];
-  for (let i = 0; i < 8; i++) board.push(getNumber(i));
+  for (let i = 0; i < cellCount(); i++) board.push(getNumber(i));
   let isFirst = getFirst();
   let steps = 0;
   let recommend = -1;
   for (let guard = 0; guard < 100000; guard++) {
-    let firstEmpty = board[0] == 0 && board[1] == 0 && board[2] == 0;
-    let secondEmpty = board[4] == 0 && board[5] == 0 && board[6] == 0;
+    const firstEmpty = sideEmptyBoard(board, 0);
+    const secondEmpty = sideEmptyBoard(board, 1);
     if (firstEmpty || secondEmpty) {
       return { moves: steps, firstWin: firstEmpty, hand: recommend };
     }
-    let pits = [board[0], board[1], board[2], board[4], board[5], board[6]];
+    let pits = board.slice(0, pitCount).concat(board.slice(pitCount + 1, pitCount * 2 + 1));
     if (!isFirst) {
-      pits = [pits[3], pits[4], pits[5], pits[0], pits[1], pits[2]];
+      pits = board.slice(pitCount + 1, pitCount * 2 + 1).concat(board.slice(0, pitCount));
     }
     const code = findHand(pits);
-    if (code < 0 || code == 3) return null;
-    const move = isFirst ? code : code + 4;
+    if (code < 0 || code == pitCount) return null;
+    const move = isFirst ? code : code + pitCount + 1;
     if (recommend < 0) recommend = move;
     const passed = sowStones(board, move);
-    firstEmpty = board[0] == 0 && board[1] == 0 && board[2] == 0;
-    secondEmpty = board[4] == 0 && board[5] == 0 && board[6] == 0;
-    if (passed || firstEmpty || secondEmpty) steps++;
-    if (firstEmpty || secondEmpty) {
-      return { moves: steps, firstWin: firstEmpty, hand: recommend };
+    const firstDone = sideEmptyBoard(board, 0);
+    const secondDone = sideEmptyBoard(board, 1);
+    if (passed || firstDone || secondDone) steps++;
+    if (firstDone || secondDone) {
+      return { moves: steps, firstWin: firstDone, hand: recommend };
     }
     if (passed) isFirst = !isFirst;
   }
@@ -206,7 +263,6 @@ function evaluate() {
 }
 function scoreCheck() {
   if (!table) return;
-  const names = ["A", "B", "C", "", "D", "E", "F"];
   const result = evaluate();
   if (!result) {
     document.getElementById("score").textContent = "解析外";
@@ -214,27 +270,31 @@ function scoreCheck() {
     return;
   }
   setScore(result.moves, result.firstWin);
-  setRecommend(result.hand >= 0 ? names[result.hand] : "-");
+  setRecommend(result.hand >= 0 ? labelFor(result.hand) : "-");
 }
-function loadTable() {
-  const raw = Uint8Array.from(atob(mancalaPack.b64.replace(/\s/g, "")), (c) =>
-    c.charCodeAt(0)
-  );
-  const stream = new Blob([raw]).stream().pipeThrough(new DecompressionStream("gzip"));
-  return new Response(stream).arrayBuffer().then((buf) => {
-    const bytes = new Uint8Array(buf);
-    const view = new DataView(buf);
-    if (view.getUint32(0, true) != 0x4d414e43) {
-      throw new Error("bad mancala data");
-    }
-    const count = view.getUint32(4, true);
-    const deltaLen = view.getUint32(8, true);
-    const deltas = bytes.subarray(12, 12 + deltaLen);
-    const hands = bytes.subarray(12 + deltaLen);
+function parseTables(buf) {
+  const bytes = new Uint8Array(buf);
+  const view = new DataView(buf);
+  if (view.getUint32(0, true) != 0x324e414d) throw new Error("bad mancala data");
+  const tableCount = view.getUint32(4, true);
+  let offset = 8;
+  const parsed = {};
+  for (let t = 0; t < tableCount; t++) {
+    const pits = view.getUint32(offset, true);
+    const maxPieces = view.getUint32(offset + 4, true);
+    const count = view.getUint32(offset + 8, true);
+    const handBits = view.getUint32(offset + 12, true);
+    const deltaLen = view.getUint32(offset + 16, true);
+    offset += 20;
+    const deltas = bytes.subarray(offset, offset + deltaLen);
+    offset += deltaLen;
+    const handBytes = Math.ceil((count * handBits) / 8);
+    const hands = bytes.subarray(offset, offset + handBytes);
+    offset += handBytes;
     const blocks = Math.ceil(count / HAND_BLOCK);
-    const ckKey = new Float64Array(blocks);
+    const ckKey = new Array(blocks);
     const ckOff = new Uint32Array(blocks);
-    let key = 0;
+    let key = 0n;
     const cursor = { p: 0 };
     for (let index = 0; index < count; index++) {
       if (index % HAND_BLOCK == 0) {
@@ -243,64 +303,78 @@ function loadTable() {
       }
       key += readVarint(deltas, cursor);
     }
-    table = { count, deltas, hands, ckKey, ckOff };
+    parsed[pits] = { pits, maxPieces, count, handBits, deltas, hands, ckKey, ckOff };
+  }
+  return parsed;
+}
+function loadTable() {
+  const raw = Uint8Array.from(atob(mancalaPack.b64.replace(/\s/g, "")), (c) => c.charCodeAt(0));
+  const stream = new Blob([raw]).stream().pipeThrough(new DecompressionStream("gzip"));
+  return new Response(stream).arrayBuffer().then((buf) => {
+    tables = parseTables(buf);
+    table = tables[pitCount];
   });
 }
 function allDisabled() {
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < pitCount; i++) {
     setDisabled(i, true);
-  }
-  for (let i = 4; i < 7; i++) {
-    setDisabled(i, true);
+    setDisabled(pitCount + 1 + i, true);
   }
 }
 function reset() {
   const pieces = Number(document.getElementById("init-pieces").value);
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < pitCount; i++) {
     setDisabled(i, false);
     setNumber(i, pieces);
+    setDisabled(pitCount + 1 + i, true);
+    setNumber(pitCount + 1 + i, pieces);
   }
-  for (let i = 4; i < 7; i++) {
-    setDisabled(i, true);
-    setNumber(i, pieces);
-  }
-  setNumber(3, 0);
-  setNumber(7, 0);
+  setNumber(pitCount, 0);
+  setNumber(pitCount * 2 + 1, 0);
   setFirst(true);
+  table = tables[pitCount] || null;
   scoreCheck();
-  boardhistory = [[pieces, pieces, pieces, 0, pieces, pieces, pieces, 0, true]];
+  const row = [];
+  for (let i = 0; i < cellCount(); i++) row.push(getNumber(i));
+  row.push(true);
+  boardhistory = [row];
   document.getElementById("button-reverse").disabled = true;
 }
 function reverse() {
   boardhistory.pop();
   const arr = boardhistory[boardhistory.length - 1];
-  for (let i = 0; i < 8; i++) {
-    setNumber(i, arr[i]);
-  }
-  setFirst(arr[8]);
+  for (let i = 0; i < cellCount(); i++) setNumber(i, arr[i]);
+  setFirst(arr[cellCount()]);
   zeroCheck();
   scoreCheck();
-  if (boardhistory.length == 1) {
-    document.getElementById("button-reverse").disabled = true;
-  }
+  if (boardhistory.length == 1) document.getElementById("button-reverse").disabled = true;
 }
 function changeScoreDisplay() {
-  if (document.getElementById("hidden-score-check").checked) {
-    document.getElementById("score").style.display = "none";
-    document.getElementById("recommend").style.display = "none";
-  } else {
-    document.getElementById("score").style.display = "block";
-    document.getElementById("recommend").style.display = "block";
-  }
+  const hidden = document.getElementById("hidden-score-check").checked;
+  document.getElementById("score").style.display = hidden ? "none" : "block";
+  document.getElementById("recommend").style.display = hidden ? "none" : "block";
+}
+function usePitCount(next) {
+  pitCount = next;
+  const keep = Number(document.getElementById("init-pieces").value);
+  fillStoneOptions(keep);
+  buildBoard();
+  reset();
 }
 window.addEventListener("load", function () {
-  let hiddencheckbox = document.getElementById("hidden-score-check");
+  const hidden = document.getElementById("hidden-score-check");
   changeScoreDisplay();
-  hiddencheckbox.addEventListener("change", () => {
-    changeScoreDisplay();
+  hidden.addEventListener("change", changeScoreDisplay);
+  document.getElementById("pit-count").addEventListener("change", (event) => {
+    usePitCount(Number(event.target.value));
   });
+  pitCount = Number(document.getElementById("pit-count").value);
+  fillStoneOptions(3);
+  buildBoard();
+  reset();
   loadTable()
     .then(() => {
+      table = tables[pitCount];
       scoreCheck();
     })
     .catch(() => {

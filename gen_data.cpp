@@ -1,18 +1,48 @@
 // g++ -O2 -std=c++17 -DMANCALA_NO_MAIN -o gen_data.exe gen_data.cpp
-// gen_data.exe 14 pack.bin && python make_data.py pack.bin data.js 14
+// gen_data.exe pack.bin 1 48 2 48 3 14 4 4 5 2 6 1
+//
+// 初期配置数の上限は、そのマス数の到達局面が静的ファイルに収まる最大。
+// 1・2マスは局面が増えにくいので48。3マスは従来の14。
+// 4マスは4、5マスは2、6マスは1。その次は表が数倍に膨らむ。
 #include "mancala.cpp"
 
 #include <fstream>
 
-static ull mirror_hash(ull h) {
-  ull a = h & pit3_msk;
-  ull b = (h >> 24) & pit3_msk;
-  ull nh = (a << 24) | b;
-  if ((h & turn_msk) == 0) nh |= turn_msk;
-  return nh;
+struct KeyHash {
+  size_t operator()(const Key &k) const { return Memo::mix(k); }
+};
+
+static int hand_bits_for(int pits) {
+  int bits = 1;
+  int values = pits + 1;
+  while ((1 << bits) < values) bits++;
+  return bits;
 }
 
-static int hand_code(int hand) { return hand < 0 ? 3 : hand; }
+static int relative_hand(int hand) {
+  if (hand < 0) return pit_n;
+  if (hand > pit_n) return hand - (pit_n + 1);
+  return hand;
+}
+
+static Key mirror_key(Key hash) {
+  bool is_first;
+  int board[max_cells];
+  hash_to_board(hash, is_first, board);
+  int mirrored[max_cells] = {};
+  REP(i, pit_n) {
+    mirrored[i] = board[pit_n + 1 + i];
+    mirrored[pit_n + 1 + i] = board[i];
+  }
+  return board_to_hash(!is_first, mirrored);
+}
+
+static Key pit_key_from(Key hash) {
+  bool is_first;
+  int board[max_cells];
+  hash_to_board(hash, is_first, board);
+  return board_to_hash(false, board);
+}
 
 static void write_u32(ostream &out, uint32_t x) {
   out.put(x & 255);
@@ -21,142 +51,186 @@ static void write_u32(ostream &out, uint32_t x) {
   out.put((x >> 24) & 255);
 }
 
+static Key sub_key(Key a, Key b) {
+  Key d;
+  d.lo = a.lo - b.lo;
+  d.hi = a.hi - b.hi;
+  if (a.lo < b.lo) d.hi--;
+  return d;
+}
+
+static void push_varint(vector<unsigned char> &out, Key v) {
+  while (v.hi != 0 || v.lo >= 128) {
+    out.push_back(static_cast<unsigned char>((v.lo & 127) | 128));
+    ull lo = (v.lo >> 7) | (v.hi << 57);
+    v.hi >>= 7;
+    v.lo = lo;
+  }
+  out.push_back(static_cast<unsigned char>(v.lo));
+}
+
+static bool side_clear(const int *board, int side) {
+  int base = side == 0 ? 0 : pit_n + 1;
+  REP(i, pit_n) if (board[base + i]) return false;
+  return true;
+}
+
 int main(int argc, char **argv) {
-  int max_n = argc >= 2 ? atoi(argv[1]) : 14;
-  const char *out_path = argc >= 3 ? argv[2] : "pack.bin";
-  unordered_map<ull, int> canon;
-  int conflict = 0;
-
-  for (int n = 1; n <= max_n; n++) {
-    ull init = turn_msk;
-    for (int i = 0; i < 6; i++) init += ull(n) << (bit_len * i);
-    auto root = dfs(init);
-    int moves = max_score - abs(root.first);
-    cout << "n=" << n << " moves=" << moves << " first=" << (root.first > 0)
-         << " hand=" << root.second << " memo=" << memo.sz << "\n";
+  if (argc < 4 || ((argc - 2) % 2) != 0) {
+    cerr << "usage: gen_data.exe pack.bin pits maxN ...\n";
+    return 1;
   }
-
-  auto add = [&](ull pits, int code) {
-    if (code < 0 || code > 3) {
-      conflict++;
-      return;
-    }
-    auto it = canon.find(pits);
-    if (it == canon.end()) canon.emplace(pits, code);
-    else if (it->second != code) conflict++;
-  };
-
-  for (const auto &e : memo.tab) {
-    if (e.key == empty_key) continue;
-    if (e.key & turn_msk) {
-      add(e.key & ((1ull << 48) - 1), hand_code(e.hand));
-    } else {
-      int mirrored = e.hand < 0 ? 3 : (e.hand ^ 4);
-      add(mirror_hash(e.key) & ((1ull << 48) - 1), mirrored);
-    }
+  const char *out_path = argv[1];
+  vector<pair<int, int>> specs;
+  for (int i = 2; i < argc; i += 2) {
+    specs.push_back({atoi(argv[i]), atoi(argv[i + 1])});
   }
+  const int known_p3_moves[] = {0, 3, 21, 19, 31, 27, 33, 40, 38, 39, 48, 1, 50, 47, 55};
+  const int known_p3_first[] = {0, 1, 1, 1, 1, 1, 1, 0, 0, 1, 0, 1, 0, 1, 1};
+  const int known_p3_hand[] = {0, 0, 0, 0, 1, 0, 0, 2, 0, 2, 1, 0, 2, 2, 2};
 
-  auto lookup = [&](const int pb[6]) {
-    ull pits = 0;
-    for (int i = 0; i < 6; i++) pits |= ull(pb[i]) << (8 * i);
-    auto it = canon.find(pits);
-    return it == canon.end() ? -1 : it->second;
-  };
-
-  long long bad_hand = 0, bad_sim = 0;
-  for (const auto &e : memo.tab) {
-    if (e.key == empty_key) continue;
-    bool is_first = e.key & turn_msk;
-    int b[8];
-    hash_to_board(e.key, is_first, b);
-    int pb[6] = {b[0], b[1], b[2], b[4], b[5], b[6]};
-    if (!is_first) {
-      int t0 = pb[0], t1 = pb[1], t2 = pb[2];
-      pb[0] = pb[3];
-      pb[1] = pb[4];
-      pb[2] = pb[5];
-      pb[3] = t0;
-      pb[4] = t1;
-      pb[5] = t2;
-    }
-    int got = lookup(pb);
-    int expect = is_first ? hand_code(e.hand) : (e.hand < 0 ? 3 : (e.hand ^ 4));
-    if (got != expect) bad_hand++;
-
-    int steps = 0;
-    bool ok = false;
-    bool first_win = false;
-    for (int guard = 0; guard < 100000; guard++) {
-      bool fe = b[0] == 0 && b[1] == 0 && b[2] == 0;
-      bool se = b[4] == 0 && b[5] == 0 && b[6] == 0;
-      if (fe || se) {
-        ok = fe != se;
-        first_win = fe;
-        break;
-      }
-      int cur[6] = {b[0], b[1], b[2], b[4], b[5], b[6]};
-      if (!is_first) {
-        int t0 = cur[0], t1 = cur[1], t2 = cur[2];
-        cur[0] = cur[3];
-        cur[1] = cur[4];
-        cur[2] = cur[5];
-        cur[3] = t0;
-        cur[4] = t1;
-        cur[5] = t2;
-      }
-      int hand = lookup(cur);
-      if (hand < 0 || hand == 3) break;
-      int index = is_first ? hand : hand + 4;
-      bool pass = moves(b, index);
-      fe = b[0] == 0 && b[1] == 0 && b[2] == 0;
-      se = b[4] == 0 && b[5] == 0 && b[6] == 0;
-      if (pass || fe || se) steps++;
-      if (fe || se) {
-        ok = fe != se;
-        first_win = fe;
-        break;
-      }
-      if (pass) is_first = !is_first;
-    }
-    int moves = max_score - abs(e.score);
-    if (!ok || steps != moves || first_win != (e.score > 0)) bad_sim++;
-  }
-
-  cout << "canonical=" << canon.size() << " conflict=" << conflict
-       << " bad_hand=" << bad_hand << " bad_sim=" << bad_sim << "\n";
-  if (conflict || bad_hand || bad_sim) return 1;
-
-  vector<pair<ull, int>> rows(canon.begin(), canon.end());
-  sort(rows.begin(), rows.end());
   ofstream out(out_path, ios::binary);
-  vector<unsigned char> deltas;
-  ull prev = 0;
-  for (auto &r : rows) {
-    if (r.first <= prev && prev != 0) return 1;
-    ull d = r.first - prev;
-    prev = r.first;
-    while (d >= 128) {
-      deltas.push_back(static_cast<unsigned char>((d & 127) | 128));
-      d >>= 7;
+  write_u32(out, 0x324E414Du);
+  write_u32(out, static_cast<uint32_t>(specs.size()));
+
+  for (auto spec : specs) {
+    int pits = spec.first;
+    int max_n = spec.second;
+    if (pits < 1 || pits > max_pits || max_n < 1 || max_n * pits * 2 >= (1 << bit_len)) {
+      cerr << "bad spec " << pits << " " << max_n << "\n";
+      return 1;
     }
-    deltas.push_back(static_cast<unsigned char>(d));
-  }
-  write_u32(out, 0x4D414E43u);
-  write_u32(out, static_cast<uint32_t>(rows.size()));
-  write_u32(out, static_cast<uint32_t>(deltas.size()));
-  out.write(reinterpret_cast<const char *>(deltas.data()), deltas.size());
-  unsigned char acc = 0;
-  int cnt = 0;
-  for (auto &r : rows) {
-    acc |= static_cast<unsigned char>(r.second << (2 * cnt));
-    cnt++;
-    if (cnt == 4) {
-      out.put(acc);
-      acc = 0;
-      cnt = 0;
+    pit_n = pits;
+    memo.reset();
+    for (int n = 1; n <= max_n; n++) {
+      auto root = dfs(initial_hash(n));
+      int moves = max_score - abs(root.first);
+      cout << "p=" << pits << " n=" << n << " moves=" << moves
+           << " first=" << (root.first > 0) << " hand=" << root.second
+           << " memo=" << memo.sz << "\n"
+           << flush;
+      if (pits == 3 && n <= 14) {
+        if (moves != known_p3_moves[n] || (root.first > 0) != known_p3_first[n] ||
+            root.second != known_p3_hand[n]) {
+          cerr << "p=3 regression n=" << n << "\n";
+          return 1;
+        }
+      }
     }
+
+    int bits = hand_bits_for(pits);
+    unordered_map<Key, int, KeyHash> canon;
+    int conflict = 0;
+    auto add = [&](Key pits_only, int code) {
+      if (code < 0 || code > pit_n) {
+        conflict++;
+        return;
+      }
+      auto it = canon.find(pits_only);
+      if (it == canon.end()) canon.emplace(pits_only, code);
+      else if (it->second != code) conflict++;
+    };
+    for (const auto &e : memo.tab) {
+      if (e.key == empty_key) continue;
+      bool is_first;
+      int board[max_cells];
+      hash_to_board(e.key, is_first, board);
+      Key key = is_first ? pit_key_from(e.key) : pit_key_from(mirror_key(e.key));
+      add(key, relative_hand(e.hand));
+    }
+
+    auto lookup = [&](const int *board, bool mirrored) {
+      int view[max_cells] = {};
+      if (!mirrored) {
+        REP(i, max_cells) view[i] = board[i];
+      } else {
+        REP(i, pit_n) {
+          view[i] = board[pit_n + 1 + i];
+          view[pit_n + 1 + i] = board[i];
+        }
+      }
+      auto it = canon.find(board_to_hash(false, view));
+      return it == canon.end() ? -1 : it->second;
+    };
+
+    long long bad_hand = 0, bad_sim = 0;
+    for (const auto &e : memo.tab) {
+      if (e.key == empty_key) continue;
+      bool is_first;
+      int b[max_cells];
+      hash_to_board(e.key, is_first, b);
+      int got = lookup(b, !is_first);
+      if (got != relative_hand(e.hand)) bad_hand++;
+
+      int steps = 0;
+      bool ok = false;
+      bool first_win = false;
+      for (int guard = 0; guard < 100000; guard++) {
+        bool fe = side_clear(b, 0);
+        bool se = side_clear(b, 1);
+        if (fe || se) {
+          ok = fe != se;
+          first_win = fe;
+          break;
+        }
+        int hand = lookup(b, !is_first);
+        if (hand < 0 || hand == pit_n) break;
+        int index = is_first ? hand : hand + pit_n + 1;
+        bool pass = moves(b, index);
+        fe = side_clear(b, 0);
+        se = side_clear(b, 1);
+        if (pass || fe || se) steps++;
+        if (fe || se) {
+          ok = fe != se;
+          first_win = fe;
+          break;
+        }
+        if (pass) is_first = !is_first;
+      }
+      int moves = max_score - abs(e.score);
+      if (!ok || steps != moves || first_win != (e.score > 0)) bad_sim++;
+    }
+    cout << "p=" << pits << " canonical=" << canon.size() << " conflict=" << conflict
+         << " bad_hand=" << bad_hand << " bad_sim=" << bad_sim << "\n"
+         << flush;
+    if (conflict || bad_hand || bad_sim) return 1;
+
+    vector<pair<Key, int>> rows;
+    rows.reserve(canon.size());
+    for (const auto &it : canon) rows.push_back(it);
+    sort(rows.begin(), rows.end());
+    vector<unsigned char> deltas;
+    Key prev = {0, 0};
+    bool started = false;
+    for (const auto &row : rows) {
+      if (started && !(prev < row.first)) return 1;
+      started = true;
+      push_varint(deltas, sub_key(row.first, prev));
+      prev = row.first;
+    }
+    vector<unsigned char> hands;
+    int bitpos = 0;
+    for (const auto &row : rows) {
+      int byte = bitpos >> 3;
+      int shift = bitpos & 7;
+      if ((int)hands.size() <= byte) hands.push_back(0);
+      hands[byte] |= static_cast<unsigned char>((row.second << shift) & 255);
+      if (shift + bits > 8) {
+        if ((int)hands.size() <= byte + 1) hands.push_back(0);
+        hands[byte + 1] |= static_cast<unsigned char>(row.second >> (8 - shift));
+      }
+      bitpos += bits;
+    }
+    write_u32(out, static_cast<uint32_t>(pits));
+    write_u32(out, static_cast<uint32_t>(max_n));
+    write_u32(out, static_cast<uint32_t>(rows.size()));
+    write_u32(out, static_cast<uint32_t>(bits));
+    write_u32(out, static_cast<uint32_t>(deltas.size()));
+    out.write(reinterpret_cast<const char *>(deltas.data()), deltas.size());
+    out.write(reinterpret_cast<const char *>(hands.data()), hands.size());
+    cout << "wrote p=" << pits << " records=" << rows.size() << " deltas=" << deltas.size()
+         << "\n"
+         << flush;
+    memo.reset();
   }
-  if (cnt) out.put(acc);
-  cout << "wrote " << out_path << " records=" << rows.size()
-       << " deltas=" << deltas.size() << "\n";
 }
