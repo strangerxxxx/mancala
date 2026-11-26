@@ -7,13 +7,76 @@ typedef unsigned long long ull;
 #define REP3(i, m, n) for (ll i = (m); i < (ll)(n); i++)
 #define REPA(i, I) for (const auto &i : I)
 #pragma endregion
-unordered_map<ull, pair<int, int>> memo;
-const int depthlimit = 2000000;
+
 const int bit_len = 8;
 const int max_score = 30000;
-vector<ull> player_msk = {(1ull << (bit_len * 3)) - 1, ((1ull << (bit_len * 3)) - 1) << (3 * bit_len)};
-vector<ull> mas_msk(0);
 const ull turn_msk = 1ull << (bit_len * 6);
+const ull pit3_msk = (1ull << (bit_len * 3)) - 1;
+const ull empty_key = ~0ull;
+
+struct Entry {
+  ull key;
+  int score;
+  int hand;
+};
+
+struct Memo {
+  vector<Entry> tab;
+  size_t mask = 0;
+  size_t sz = 0;
+
+  Memo() { init(1 << 20); }
+
+  static size_t mix(ull x) {
+    x += 0x9e3779b97f4a7c15ull;
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ull;
+    x = (x ^ (x >> 27)) * 0x94d049bb133111ebull;
+    return (size_t)(x ^ (x >> 31));
+  }
+
+  void init(size_t cap) {
+    size_t c = 2;
+    while (c < cap) c <<= 1;
+    tab.assign(c, Entry{empty_key, 0, 0});
+    mask = c - 1;
+    sz = 0;
+  }
+
+  void insert_new(ull key, int score, int hand) {
+    size_t i = mix(key) & mask;
+    while (tab[i].key != empty_key) i = (i + 1) & mask;
+    tab[i] = Entry{key, score, hand};
+    sz++;
+  }
+
+  void grow() {
+    vector<Entry> old = std::move(tab);
+    init((mask + 1) * 2);
+    for (const auto &e : old) {
+      if (e.key != empty_key) insert_new(e.key, e.score, e.hand);
+    }
+  }
+
+  Entry *find(ull key) {
+    size_t i = mix(key) & mask;
+    while (tab[i].key != empty_key) {
+      if (tab[i].key == key) return &tab[i];
+      i = (i + 1) & mask;
+    }
+    return nullptr;
+  }
+
+  void put(ull key, int score, int hand) {
+    if ((sz + 1) * 2 > mask + 1) grow();
+    size_t i = mix(key) & mask;
+    while (tab[i].key != empty_key && tab[i].key != key) i = (i + 1) & mask;
+    if (tab[i].key == empty_key) sz++;
+    tab[i] = Entry{key, score, hand};
+  }
+};
+
+Memo memo;
+
 void printvint(vector<int> v)
 {
   REP(i, v.size() - 1)
@@ -22,58 +85,55 @@ void printvint(vector<int> v)
   }
   cout << v.back() << endl;
 }
-tuple<bool, vector<int>> hash_to_board(ull hash)
+void hash_to_board(ull hash, bool &is_first, int board[8])
 {
-  vector<int> res(8, 0);
-  bool is_first = hash & turn_msk;
+  is_first = hash & turn_msk;
+  memset(board, 0, sizeof(int) * 8);
   REP(i, 6)
   {
-    res[i + (i >= 3 ? 1 : 0)] = (hash & mas_msk[i]) >> (i * bit_len);
+    board[i + (i >= 3)] = (hash >> (i * bit_len)) & 255;
   }
-  return {is_first, res};
 }
-ull board_to_hash(bool is_first, vector<int> board)
+ull board_to_hash(bool is_first, const int *board)
 {
   ull res = is_first ? turn_msk : 0;
   REP(i, 6)
   {
-    res += ull(board[i + (i >= 3 ? 1 : 0)]) << (i * bit_len);
+    res |= ull(board[i + (i >= 3)]) << (i * bit_len);
   }
   return res;
 }
-bool moves(vector<int> &board, int index)
+bool moves(int *board, int index)
 {
   int remain = board[index];
   board[index] = 0;
   while (remain)
   {
-    index = (index + 1) % 8;
+    index = (index + 1) & 7;
     board[index]++;
     remain--;
   }
-  return (index + 1) % 4 != 0;
+  return (index & 3) != 3;
 }
-pair<int, int> dfs(ull hash, int depth = 0)
+pair<int, int> dfs(ull hash)
 {
-  if (memo.count(hash))
+  if (Entry *hit = memo.find(hash))
   {
-    return memo[hash];
+    return {hit->score, hit->hand};
   }
-  if (depth >= depthlimit)
+  if (!(hash & pit3_msk))
   {
-    return make_pair(0, -1);
+    memo.put(hash, max_score, -1);
+    return {max_score, -1};
   }
-  REP(i, 2)
+  if (!((hash >> (bit_len * 3)) & pit3_msk))
   {
-    if (!(hash & player_msk[i]))
-    {
-      memo[hash] = make_pair(max_score * (1 - 2 * i), -1);
-      return memo[hash];
-    }
+    memo.put(hash, -max_score, -1);
+    return {-max_score, -1};
   }
   bool is_first;
-  vector<int> board;
-  tie(is_first, board) = hash_to_board(hash);
+  int board[8];
+  hash_to_board(hash, is_first, board);
   int best_score = -max_score, best_hand = -1;
   REP(i, 3)
   {
@@ -82,18 +142,24 @@ pair<int, int> dfs(ull hash, int depth = 0)
     {
       continue;
     }
-    vector<int> b = board;
+    int b[8];
+    memcpy(b, board, sizeof(b));
     bool change = moves(b, index);
-    int score, hand;
-    tie(score, hand) = dfs(board_to_hash(is_first ^ change, b), depth + 1);
+    int score = dfs(board_to_hash(is_first ^ change, b)).first;
     if (!is_first)
     {
-      score *= -1;
+      score = -score;
     }
-    if (change || abs(score) == max_score)
+    if (change || score == max_score || score == -max_score)
     {
-      int sign = (score > 0) - (score < 0);
-      score -= sign;
+      if (score > 0)
+      {
+        score--;
+      }
+      else if (score < 0)
+      {
+        score++;
+      }
     }
     if (score > best_score)
     {
@@ -103,29 +169,32 @@ pair<int, int> dfs(ull hash, int depth = 0)
   }
   if (!is_first)
   {
-    best_score *= -1;
+    best_score = -best_score;
   }
-  memo[hash] = make_pair(best_score, best_hand);
-  return memo[hash];
+  memo.put(hash, best_score, best_hand);
+  return {best_score, best_hand};
 }
+#ifndef MANCALA_NO_MAIN
 int main()
 {
   ull n;
   cout << "Input stones : ";
   cin >> n;
   assert(n * 6 < 1 << bit_len);
-  ull init_board = 0;
+  ull init_board = turn_msk;
   REP(i, 6)
   {
     init_board += n << (bit_len * i);
-    mas_msk.push_back(((1ull << bit_len) - 1) << (i * bit_len));
   }
-  init_board += turn_msk;
   dfs(init_board);
   // cout << "{" << endl;
-  // REPA(i, memo)
+  // for (const auto &e : memo.tab)
   // {
-  //   cout << i.first << ": [" << i.second.first << ", " << i.second.second << "]," << endl;
+  //   if (e.key == empty_key)
+  //   {
+  //     continue;
+  //   }
+  //   cout << e.key << ": [" << e.score << ", " << e.hand << "]," << endl;
   // }
   // cout << "}" << endl;
   // return 0;
@@ -139,9 +208,11 @@ int main()
   int score, best_hand, hand;
   while (true)
   {
-    hash = board_to_hash(is_first, board);
-    assert(memo.count(hash));
-    tie(score, best_hand) = memo[hash];
+    hash = board_to_hash(is_first, board.data());
+    Entry *e = memo.find(hash);
+    assert(e != nullptr);
+    score = e->score;
+    best_hand = e->hand;
     cout << "board : ";
     printvint(board);
     // cout << "hash : " << hash << endl;
@@ -169,10 +240,11 @@ int main()
       }
       break;
     }
-    bool change = moves(board, hand);
+    bool change = moves(board.data(), hand);
     if (change)
     {
       is_first ^= true;
     }
   }
 }
+#endif
