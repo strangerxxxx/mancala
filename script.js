@@ -72,8 +72,8 @@ function fillStoneOptions(prefer) {
 function pitNode(index, buttonFirst) {
   const wrap = document.createElement("div");
   wrap.className = "pit";
-  const count = document.createElement("h4");
-  count.className = "text-center mb-1";
+  const count = document.createElement("p");
+  count.className = "count text-center mb-1";
   count.id = "box-" + index;
   count.textContent = "0";
   const button = document.createElement("button");
@@ -88,8 +88,8 @@ function pitNode(index, buttonFirst) {
   return wrap;
 }
 function goalNode(index) {
-  const count = document.createElement("h4");
-  count.className = "text-center goal mb-0";
+  const count = document.createElement("p");
+  count.className = "count text-center goal mb-0";
   count.id = "box-" + index;
   count.textContent = "0";
   return count;
